@@ -490,7 +490,8 @@ def build_overlay(
     ]
     for entry in legend:
         lines.append(
-            f"- {entry['label']}: {entry['pattern']} ({entry['feel']}). {entry['regions']} regions, "
+            f"- {entry['label']}: {entry['pattern']} ({entry['feel']}). {entry['regions']} "
+            f"{'region' if entry['regions'] == 1 else 'regions'}, "
             f"{entry['area_percent']} percent of the map."
         )
     lines += [

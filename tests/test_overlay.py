@@ -285,3 +285,37 @@ def test_overlay_reports_regions_cropped_by_the_model_edge(flat_model, tmp_path)
 def test_inside_regions_raise_no_crop_warning(flat_model, gpkg):
     text = api.create_overlay("flat1", "inside", gpkg, "grade", categories={"A": "bars"})
     assert "reach past the model's edge" not in text
+
+
+def test_geofile_outlines_become_raised_lines_on_a_flat_model(models_dir, gpkg, tmp_path):
+    geojson = tmp_path / "areas.geojson"
+    api.convert_geodata(gpkg, str(geojson), columns=["grade"])
+    api.create_model(
+        "outlined",
+        area=list(FIXTURE_BBOX),
+        print={"scale_m_per_mm": 40, "base_mm": 3.0},
+        mode="flat",
+        features=[
+            {
+                "type": "boundary",
+                "provider": "geofile",
+                "style": "rounded_minor",
+                "filter": {"path": str(geojson), "name": "Test areas"},
+            }
+        ],
+    )
+    assert "Test areas" in api.describe_model("outlined")
+    mesh = trimesh.load(models_dir / "outlined" / "outlined.stl", force="mesh")
+    assert mesh.bounds[1][2] > 3.0 + 0.1  # raised lines stand above the 3 mm base
+    assert "User-supplied polygon file" in (models_dir / "outlined" / "ATTRIBUTION.txt").read_text()
+
+
+def test_geofile_refuses_projected_files_and_missing_path(models_dir, tmp_path):
+    from tactile_terrain.providers.geofile import GeoFile
+
+    with pytest.raises(ValueError, match="needs filter.path"):
+        GeoFile().fetch(FIXTURE_BBOX, "boundary", {})
+    path = tmp_path / "metres.gpkg"
+    write_gpkg(path, _projected(_halves()), srs_id=26943)
+    with pytest.raises(ValueError, match="convert_geodata"):
+        GeoFile().fetch(FIXTURE_BBOX, "boundary", {"path": str(path)})
