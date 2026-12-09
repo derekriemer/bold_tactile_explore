@@ -4,6 +4,7 @@ stage's output, and its result is cached."""
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 from collections import defaultdict
 from collections.abc import Callable
@@ -61,6 +62,7 @@ class ExportResult:
     bounds_mm: list[list[float]]
     decimated_tolerance_mm: float | None = None  # set when flat areas were thinned for size
     size_mb: float = 0.0
+    sha256: str = ""  # of the file as written; every version of a model writes the same path
 
 
 def _bbox(spec: Spec) -> tuple[float, float, float, float]:
@@ -275,7 +277,19 @@ def export(spec: Spec, hf: Heightfield, ctx: Context) -> ExportResult:
         mesh.bounds.tolist(),
         tolerance,
         stl_size_mb(mesh),
+        _file_sha256(path),
     )
+
+
+def _file_sha256(path: Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _export_still_on_disk(result: ExportResult) -> bool:
+    """A cached export is reusable only if the file still holds that export: an undo or a
+    toggle back rebuilds the same spec after another version overwrote the file."""
+    path = Path(result.path)
+    return path.exists() and bool(result.sha256) and _file_sha256(path) == result.sha256
 
 
 # --- stage table --------------------------------------------------------------------------
@@ -314,7 +328,7 @@ STAGES: list[Stage] = [
         "export",
         export,
         lambda s, c: [s.name, c.printer.max_stl_mb],
-        valid=lambda r: Path(r.path).exists(),
+        valid=_export_still_on_disk,
     ),
 ]
 
