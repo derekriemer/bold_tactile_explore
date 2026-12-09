@@ -34,3 +34,21 @@ gutter_mm = 6.4
 cell_gap_mm = 4.8
 length_shrink = 0.8
 min_sample_length_mm = 10.0
+
+[overlay]
+strand_width_mm = 0.95
+support_pitch_mm = 24.0
+thickness_mm = 0.8
+gap_mm = 3.0
+rim_wall_mm = 2.0
+fit_clearance_mm = 0.4
+bump_mm = 0.3
+bump_length_mm = 10.0
+bump_height_mm = 4.0
+corner_chamfer_mm = 6.0
+
+[overlay.patterns]
+bars = { kind = "bars", pitch_mm = 4.8, width_mm = 0.95 }
+diagonal = { kind = "diagonal", pitch_mm = 4.8, width_mm = 0.95 }
+grid = { kind = "grid", pitch_mm = 5.6, width_mm = 0.95 }
+dense_grid = { kind = "grid", pitch_mm = 3.35, width_mm = 0.95 }

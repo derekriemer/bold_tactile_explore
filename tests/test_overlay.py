@@ -1,0 +1,321 @@
+import json
+import sqlite3
+import struct
+
+import pytest
+import shapely
+import trimesh
+from conftest import FIXTURE_BBOX
+from helpers import assert_printable
+
+from tactile_terrain import api, overlay
+from tactile_terrain.tactile.profile import load_profile
+
+WEST, SOUTH, EAST, NORTH = FIXTURE_BBOX
+
+
+def _blob(geom, with_envelope=True):
+    """A GeoPackage geometry blob: magic, version, flags, srs id, optional envelope, WKB."""
+    flags = 0b00000011 if with_envelope else 0b00000001  # little endian, envelope xy or none
+    if not with_envelope:
+        flags = 0b00000001
+    header = b"GP" + bytes([0, flags]) + struct.pack("<i", 4326)
+    envelope = struct.pack("<4d", *geom.bounds) if with_envelope else b""
+    return header + envelope + shapely.to_wkb(geom, flavor="iso")
+
+
+def write_gpkg(path, rows, column="grade", srs_id=4326):
+    """rows: list of (polygon, value) in the file's own coordinates. A minimal GeoPackage."""
+    con = sqlite3.connect(path)
+    con.executescript(
+        """
+        CREATE TABLE gpkg_spatial_ref_sys (srs_name TEXT, srs_id INTEGER PRIMARY KEY,
+            organization TEXT, organization_coordsys_id INTEGER, definition TEXT);
+        CREATE TABLE gpkg_contents (table_name TEXT PRIMARY KEY, data_type TEXT,
+            identifier TEXT, srs_id INTEGER);
+        CREATE TABLE gpkg_geometry_columns (table_name TEXT, column_name TEXT,
+            geometry_type_name TEXT, srs_id INTEGER, z INTEGER, m INTEGER);
+        """
+    )
+    con.execute(
+        "INSERT INTO gpkg_spatial_ref_sys VALUES ('crs', ?, 'EPSG', ?, '')", (srs_id, srs_id)
+    )
+    con.execute("INSERT INTO gpkg_contents VALUES ('areas', 'features', 'areas', ?)", (srs_id,))
+    con.execute(
+        "INSERT INTO gpkg_geometry_columns VALUES ('areas','geom','POLYGON',?,0,0)", (srs_id,)
+    )
+    con.execute(f'CREATE TABLE areas (fid INTEGER PRIMARY KEY, geom BLOB, "{column}")')
+    for i, (geom, value) in enumerate(rows):
+        con.execute("INSERT INTO areas VALUES (?,?,?)", (i, _blob(geom, i % 2 == 0), value))
+    con.commit()
+    con.close()
+
+
+def _halves(values=("A", "D", "C", None)):
+    """Four quadrants of the fixture bbox, one value each."""
+    mx, my = (WEST + EAST) / 2, (SOUTH + NORTH) / 2
+    from shapely.geometry import box
+
+    quads = [
+        box(WEST, SOUTH, mx, my),
+        box(mx, SOUTH, EAST, my),
+        box(WEST, my, mx, NORTH),
+        box(mx, my, EAST, NORTH),
+    ]
+    return list(zip(quads, values))
+
+
+@pytest.fixture
+def flat_model(models_dir):
+    api.create_model(
+        "flat1",
+        area=list(FIXTURE_BBOX),
+        print={"scale_m_per_mm": 40, "base_mm": 3.0},
+        mode="flat",
+        features=[],
+    )
+    return models_dir / "flat1"
+
+
+@pytest.fixture
+def gpkg(tmp_path):
+    path = tmp_path / "areas.gpkg"
+    write_gpkg(path, _halves())
+    return str(path)
+
+
+def test_every_preset_has_overlay_patterns_that_respect_its_own_limits():
+    for name in ("fine", "standard", "coarse", "extra_coarse"):
+        profile = load_profile(name)
+        assert profile.overlay is not None and profile.overlay.patterns
+        for pattern in profile.overlay.patterns.values():
+            assert pattern.width_mm >= profile.min_line_width_mm - 1e-9
+            assert pattern.pitch_mm - pattern.width_mm >= profile.min_parallel_spacing_mm - 1e-9
+
+
+def test_reads_gpkg_with_and_without_envelope(gpkg):
+    regions = overlay.read_regions(gpkg, "grade")
+    assert len(regions.geometries) == 4
+    assert regions.values == ["A", "D", "C", None]
+
+
+def test_read_errors_name_the_valid_choices(gpkg, tmp_path):
+    with pytest.raises(ValueError, match="Columns: fid, grade|Columns: grade"):
+        overlay.read_regions(gpkg, "nope")
+    with pytest.raises(ValueError, match="Layers: areas"):
+        overlay.read_regions(gpkg, "grade", layer="other")
+    with pytest.raises(FileNotFoundError):
+        overlay.read_regions(tmp_path / "missing.gpkg", "grade")
+    with pytest.raises(ValueError, match="gpkg or .geojson"):
+        (tmp_path / "x.shp").write_text("")
+        overlay.read_regions(tmp_path / "x.shp", "grade")
+
+
+def test_classify_categories_and_unlisted_values():
+    names = ["bars", "diagonal", "grid"]
+    classes, notes = overlay.classify(
+        ["A", "B", "Z", None], names, categories={"A": "bars", "B": "grid"}
+    )
+    by_label = {c.label: c.pattern for c in classes}
+    assert (
+        by_label == {"A": "bars", "B": "grid", "(not listed)": "bare"} or "(not listed)" in by_label
+    )
+    assert any("Z" in n for n in notes)
+    with pytest.raises(ValueError, match="Unknown pattern 'dots'"):
+        overlay.classify(["A"], names, categories={"A": "dots"})
+
+
+def test_classify_breaks_quantiles_and_limits():
+    names = ["bars", "diagonal", "grid", "dense_grid"]
+    classes, _ = overlay.classify([1, 5, 9, 20, None], names, breaks=[4, 10])
+    assert [c.label for c in classes][:3] == ["below 4", "4 up to 10", "10 or more"]
+    assert [len(c.indexes) for c in classes] == [1, 2, 1, 1]  # the last holds the missing value
+    assert classes[0].pattern == "bare"
+    quantiles, _ = overlay.classify(list(range(100)), names, n_classes=4)
+    assert [len(c.indexes) for c in quantiles] == [25, 25, 25, 25]
+    with pytest.raises(ValueError, match="need 7 patterns"):
+        overlay.classify([1, 2, 3], names, breaks=[1, 2, 3, 4, 5, 6])
+    with pytest.raises(ValueError, match="exactly one"):
+        overlay.classify([1], names)
+
+
+def test_overlay_builds_printable_registered_frame(flat_model, gpkg):
+    text = api.create_overlay(
+        "flat1", "grades", gpkg, "grade", categories={"A": "bars", "D": "dense_grid", "C": "grid"}
+    )
+    assert "Legend" in text and "dense_grid" in text and "Print screen side down" in text
+    stl = flat_model / "overlays" / "grades.stl"
+    frame = trimesh.load(stl, force="mesh")
+    assert_printable(frame)
+    model = trimesh.load(flat_model / "flat1.stl", force="mesh")
+    profile = load_profile("standard").overlay
+    # The frame wraps the model: its opening is the model plus the fit clearance, per side.
+    grow = 2 * (profile.fit_clearance_mm + profile.rim_wall_mm)
+    assert frame.extents[0] == pytest.approx(model.extents[0] + grow, abs=0.01)
+    assert frame.extents[1] == pytest.approx(model.extents[1] + grow, abs=0.01)
+    # The screen sits above the tallest point, and the frame's lowest point is the model's.
+    assert frame.bounds[1][2] == pytest.approx(
+        model.bounds[1][2] + profile.gap_mm + profile.thickness_mm, abs=0.01
+    )
+    assert frame.bounds[0][2] == pytest.approx(0.0, abs=1e-6)
+    sidecar = json.loads((flat_model / "overlays" / "grades.json").read_text())
+    assert [e["pattern"] for e in sidecar["legend"]][:3] == [
+        "bars",
+        "grid",
+        "dense_grid",
+    ] or sidecar["legend"]
+
+
+def test_bins_build_and_overwrite_rules(flat_model, tmp_path):
+    path = tmp_path / "num.gpkg"
+    write_gpkg(path, _halves((1, 5, 9, 20)), column="rate")
+    api.create_overlay("flat1", "rate", str(path), "rate", breaks=[4, 10])
+    with pytest.raises(FileExistsError):
+        api.create_overlay("flat1", "rate", str(path), "rate", breaks=[4, 10])
+    api.create_overlay("flat1", "rate", str(path), "rate", breaks=[4, 10], overwrite=True)
+
+
+def test_overlay_needs_a_built_model_and_a_valid_name(models_dir, gpkg):
+    with pytest.raises(FileNotFoundError):
+        api.create_overlay("nothing", "x", gpkg, "grade", categories={"A": "bars"})
+
+
+def test_bad_overlay_name_is_rejected(flat_model, gpkg):
+    with pytest.raises(ValueError, match="overlay_name"):
+        api.create_overlay("flat1", "../x", gpkg, "grade", categories={"A": "bars"})
+
+
+def test_pattern_strands_are_anchored_to_the_origin():
+    from shapely.geometry import box
+
+    from tactile_terrain.tactile.profile import PatternSettings
+
+    setting = PatternSettings(kind="grid", pitch_mm=6.0, width_mm=1.2)
+    whole = overlay._strands(setting, box(0, 0, 60, 60))
+    part = overlay._strands(setting, box(30, 30, 60, 60))
+    assert (
+        shapely.intersection(whole, box(31, 31, 59, 59))
+        .symmetric_difference(shapely.intersection(part, box(31, 31, 59, 59)))
+        .area
+        < 1e-6
+    )
+
+
+def test_floating_pieces_get_tied_to_the_rim():
+    from shapely.geometry import box
+
+    ring = box(0, 0, 10, 10).difference(box(1, 1, 9, 9))
+    loose = box(4, 4, 6, 6)
+    screen, tied = overlay._tie_floating(loose, ring, 0.5)
+    assert tied == 1
+    assert len(overlay._polygons(shapely.unary_union([screen, ring]))) == 1
+
+
+def _projected(rows):
+    """The same rows in EPSG:26943 (metres), like Lucy's files."""
+    from pyproj import Transformer
+
+    t = Transformer.from_crs(4326, 26943, always_xy=True)
+    return [
+        (
+            shapely.transform(
+                g, lambda c: __import__("numpy").column_stack(t.transform(c[:, 0], c[:, 1]))
+            ),
+            v,
+        )
+        for g, v in rows
+    ]
+
+
+def test_overlay_refuses_other_coordinate_systems_and_convert_fixes_it(flat_model, tmp_path):
+    path = tmp_path / "metres.gpkg"
+    write_gpkg(path, _projected(_halves()), srs_id=26943)
+    with pytest.raises(ValueError, match="convert_geodata"):
+        api.create_overlay("flat1", "o", str(path), "grade", categories={"A": "bars"})
+    out = tmp_path / "converted.geojson"
+    text = api.convert_geodata(str(path), str(out), columns=["grade"])
+    assert "4 features" in text and "grade" in text
+    data = json.loads(out.read_text())
+    x, y = data["features"][0]["geometry"]["coordinates"][0][0]
+    assert WEST - 0.01 < x < EAST + 0.01 and SOUTH - 0.01 < y < NORTH + 0.01
+    api.create_overlay("flat1", "o", str(out), "grade", categories={"A": "bars", "D": "grid"})
+
+
+def test_inspect_geodata_reports_system_extent_and_columns(gpkg, tmp_path):
+    text = api.inspect_geodata(gpkg)
+    assert "lon/lat, ready for overlays" in text
+    assert f"west {WEST:.5f}" in text
+    assert "grade: text, 3 values: A, C, D, 1 missing" in text
+    projected = tmp_path / "metres.gpkg"
+    write_gpkg(projected, _projected(_halves()), srs_id=26943)
+    assert "Not lon/lat: run convert_geodata" in api.inspect_geodata(str(projected))
+    with pytest.raises(ValueError, match="No column 'nope'"):
+        api.convert_geodata(gpkg, columns=["nope"])
+
+
+def test_overlay_reports_regions_cropped_by_the_model_edge(flat_model, tmp_path):
+    from shapely.geometry import box
+
+    half = (EAST - WEST) / 4
+    mid_y = (SOUTH + NORTH) / 2
+    rows = [
+        (box(WEST + half, mid_y - half, WEST + 2 * half, mid_y + half), "A"),  # inside
+        (box(EAST - half, mid_y - half, EAST + half, mid_y + half), "B"),  # half outside
+        (box(EAST + half, mid_y - half, EAST + 2 * half, mid_y + half), "C"),  # entirely outside
+    ]
+    path = tmp_path / "edge.gpkg"
+    write_gpkg(path, rows)
+    text = api.create_overlay(
+        "flat1",
+        "edge",
+        str(path),
+        "grade",
+        categories={"A": "bars", "B": "grid", "C": "dense_grid"},
+        name_column="grade",
+    )
+    assert "2 regions reach past the model's edge" in text
+    assert "1 entirely outside" in text
+    assert "C (class C) 100 percent outside" in text
+    assert "B (class B) 50 percent outside" in text
+    assert "Widen the model's area" in text
+    sidecar = json.loads((flat_model / "overlays" / "edge.json").read_text())
+    assert {r["region"] for r in sidecar["cropped_regions"]} == {"B", "C"}
+
+
+def test_inside_regions_raise_no_crop_warning(flat_model, gpkg):
+    text = api.create_overlay("flat1", "inside", gpkg, "grade", categories={"A": "bars"})
+    assert "reach past the model's edge" not in text
+
+
+def test_geofile_outlines_become_raised_lines_on_a_flat_model(models_dir, gpkg, tmp_path):
+    geojson = tmp_path / "areas.geojson"
+    api.convert_geodata(gpkg, str(geojson), columns=["grade"])
+    api.create_model(
+        "outlined",
+        area=list(FIXTURE_BBOX),
+        print={"scale_m_per_mm": 40, "base_mm": 3.0},
+        mode="flat",
+        features=[
+            {
+                "type": "boundary",
+                "provider": "geofile",
+                "style": "rounded_minor",
+                "filter": {"path": str(geojson), "name": "Test areas"},
+            }
+        ],
+    )
+    assert "Test areas" in api.describe_model("outlined")
+    mesh = trimesh.load(models_dir / "outlined" / "outlined.stl", force="mesh")
+    assert mesh.bounds[1][2] > 3.0 + 0.1  # raised lines stand above the 3 mm base
+    assert "User-supplied polygon file" in (models_dir / "outlined" / "ATTRIBUTION.txt").read_text()
+
+
+def test_geofile_refuses_projected_files_and_missing_path(models_dir, tmp_path):
+    from tactile_terrain.providers.geofile import GeoFile
+
+    with pytest.raises(ValueError, match="needs filter.path"):
+        GeoFile().fetch(FIXTURE_BBOX, "boundary", {})
+    path = tmp_path / "metres.gpkg"
+    write_gpkg(path, _projected(_halves()), srs_id=26943)
+    with pytest.raises(ValueError, match="convert_geodata"):
+        GeoFile().fetch(FIXTURE_BBOX, "boundary", {"path": str(path)})

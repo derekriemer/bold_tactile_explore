@@ -373,6 +373,62 @@ def _model_dir(name: str):
     return model_dir
 
 
+def inspect_geodata(source: str, layer: str | None = None) -> str:
+    from tactile_terrain import geodata
+
+    return geodata.inspect_geodata(source, layer)
+
+
+def convert_geodata(
+    source: str,
+    output: str | None = None,
+    columns: list[str] | None = None,
+    layer: str | None = None,
+) -> str:
+    from tactile_terrain import geodata
+
+    return geodata.convert_geodata(source, output, columns, layer)
+
+
+def create_overlay(
+    name: str,
+    overlay_name: str,
+    source: str,
+    column: str,
+    categories: dict[str, str] | None = None,
+    breaks: list[float] | None = None,
+    n_classes: int | None = None,
+    patterns: list[str] | None = None,
+    layer: str | None = None,
+    overwrite: bool = False,
+    name_column: str | None = None,
+) -> str:
+    """Build a snap-on touch overlay for a built model from a polygon file and one column."""
+    from tactile_terrain import overlay
+
+    cfg = load_config()
+    model_dir = _model_dir(name)
+    spec = load_spec(model_dir / "spec.json")
+    profile = apply_overrides(load_profile(spec.style.tactile_profile), spec.style.overrides)
+    result = overlay.build_overlay(
+        spec,
+        model_dir,
+        cfg.printer(spec.print.printer),
+        profile,
+        overlay_name,
+        source,
+        column,
+        categories=categories,
+        breaks=breaks,
+        n_classes=n_classes,
+        patterns=patterns,
+        layer=layer,
+        overwrite=overwrite,
+        name_column=name_column,
+    )
+    return result.summary
+
+
 def _model_names(cfg) -> list[str]:
     root = cfg.models_path
     if not root.is_dir():

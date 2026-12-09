@@ -8,6 +8,7 @@ ROOT = Path(__file__).parent.parent
 NOT_TOOLS = {
     "revert_to", "z_multiply", "crop_percent", "drop_feature", "include_refs", "include_names",
     "exclude_refs", "exclude_names", "merge_within_m", "min_stream_order", "named_only",
+    "name_column", "n_classes",
 }  # fmt: skip
 
 

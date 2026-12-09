@@ -47,6 +47,40 @@ class SamplerSettings(BaseModel):
     min_sample_length_mm: float = 10.0
 
 
+class PatternSettings(BaseModel):
+    """One screen pattern for an overlay: strands of `width_mm` every `pitch_mm`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["bars", "diagonal", "grid"]
+    pitch_mm: float  # centre to centre, measured across the strands
+    width_mm: float
+
+
+class OverlaySettings(BaseModel):
+    """The window-screen overlay that snaps over a model (see overlay.py)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    strand_width_mm: float  # the background support grid
+    support_pitch_mm: float
+    thickness_mm: float  # screen layer thickness
+    gap_mm: float  # clearance between the tallest terrain and the screen
+    rim_wall_mm: float
+    fit_clearance_mm: float  # gap between the model's walls and the rim
+    bump_mm: float  # how far the friction bumps press into the model beyond the clearance
+    bump_length_mm: float
+    bump_height_mm: float
+    corner_chamfer_mm: float  # the north-west corner is cut so the overlay only fits one way
+    patterns: dict[str, PatternSettings]  # ordered from least to most dense; "bare" is implicit
+
+    @model_validator(mode="after")
+    def _patterns_not_bare(self) -> OverlaySettings:
+        if "bare" in self.patterns:
+            raise ValueError("'bare' is built in; do not define it as a pattern")
+        return self
+
+
 class TactileProfile(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -68,6 +102,7 @@ class TactileProfile(BaseModel):
     notch_depth_mm: float
     lines: dict[str, LineStyle]
     sampler: SamplerSettings
+    overlay: OverlaySettings | None = None
 
 
 def _raw(name: str) -> dict:
