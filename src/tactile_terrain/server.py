@@ -30,6 +30,9 @@ Every result is plain text; never rely on images. Workflow:
 4. update_model for changes (z_multiply, crop_percent, drop_feature, revert_to, or any
    merge-patch of the spec). Every edit keeps the previous spec, so it can be undone.
 5. check_print before sending a file to be printed.
+6. inspect_geodata, then convert_geodata if the file is not lon/lat, then create_overlay adds a snap-on window-screen overlay to a built model, from a polygon file
+   (.gpkg or .geojson) and one column. Different strand patterns mark different data classes,
+   for example redlining grade or crime level. The reply is the legend in text.
 Use list_capabilities to discover providers, filters and styles, list_models and get_spec to
 see what already exists. Tactile numbers (line widths and heights, spacing) come from the
 user's tactile profile and are never guessed.
@@ -187,6 +190,71 @@ async def analyze_model(name: str) -> str:
     from tactile_terrain import api
 
     return await _quick(api.analyze_model, name)
+
+
+@mcp.tool()
+async def inspect_geodata(source: str, layer: str | None = None) -> str:
+    """Describe a polygon file (.gpkg or .geojson) in text: layers, coordinate system, extent in
+    lon/lat, and every column with its range or values. Use it to pick the column for
+    create_overlay and to check the file covers the model's area."""
+    from tactile_terrain import api
+
+    return await _quick(api.inspect_geodata, source, layer)
+
+
+@mcp.tool()
+async def convert_geodata(
+    source: str,
+    output: str | None = None,
+    columns: list[str] | None = None,
+    layer: str | None = None,
+) -> str:
+    """Write a GeoJSON copy of a polygon file in lon/lat (EPSG:4326), the only coordinate system
+    create_overlay accepts. columns keeps only those attributes. Run this on any file that
+    inspect_geodata says is not lon/lat."""
+    from tactile_terrain import api
+
+    return await _quick(api.convert_geodata, source, output, columns, layer)
+
+
+@mcp.tool()
+async def create_overlay(
+    name: str,
+    overlay_name: str,
+    source: str,
+    column: str,
+    categories: dict[str, str] | None = None,
+    breaks: list[float] | None = None,
+    n_classes: int | None = None,
+    patterns: list[str] | None = None,
+    layer: str | None = None,
+    overwrite: bool = False,
+    ctx: Context | None = None,
+) -> str:
+    """Build a snap-on touch overlay for a built model: a window-screen frame whose strand
+    patterns mark data regions (for example crime level, income, redlining grade).
+    source is a .gpkg or .geojson polygon file on this computer in lon/lat (EPSG:4326; use
+    inspect_geodata and convert_geodata first), column the attribute to class.
+    Give exactly one of: categories ({value: pattern}), breaks (numeric cut points) or
+    n_classes (equal-count classes). Patterns come from the tactile profile (see
+    list_capabilities) plus 'bare'; patterns optionally sets the pattern order for breaks.
+    Returns the legend in text: what each class feels like and what it means."""
+    from tactile_terrain import api
+
+    return await _in_thread(
+        ctx,
+        api.create_overlay,
+        name,
+        overlay_name,
+        source,
+        column,
+        categories=categories,
+        breaks=breaks,
+        n_classes=n_classes,
+        patterns=patterns,
+        layer=layer,
+        overwrite=overwrite,
+    )
 
 
 @mcp.tool()
