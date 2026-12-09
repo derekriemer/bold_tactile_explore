@@ -251,3 +251,37 @@ def test_inspect_geodata_reports_system_extent_and_columns(gpkg, tmp_path):
     assert "Not lon/lat: run convert_geodata" in api.inspect_geodata(str(projected))
     with pytest.raises(ValueError, match="No column 'nope'"):
         api.convert_geodata(gpkg, columns=["nope"])
+
+
+def test_overlay_reports_regions_cropped_by_the_model_edge(flat_model, tmp_path):
+    from shapely.geometry import box
+
+    half = (EAST - WEST) / 4
+    mid_y = (SOUTH + NORTH) / 2
+    rows = [
+        (box(WEST + half, mid_y - half, WEST + 2 * half, mid_y + half), "A"),  # inside
+        (box(EAST - half, mid_y - half, EAST + half, mid_y + half), "B"),  # half outside
+        (box(EAST + half, mid_y - half, EAST + 2 * half, mid_y + half), "C"),  # entirely outside
+    ]
+    path = tmp_path / "edge.gpkg"
+    write_gpkg(path, rows)
+    text = api.create_overlay(
+        "flat1",
+        "edge",
+        str(path),
+        "grade",
+        categories={"A": "bars", "B": "grid", "C": "dense_grid"},
+        name_column="grade",
+    )
+    assert "2 regions reach past the model's edge" in text
+    assert "1 entirely outside" in text
+    assert "C (class C) 100 percent outside" in text
+    assert "B (class B) 50 percent outside" in text
+    assert "Widen the model's area" in text
+    sidecar = json.loads((flat_model / "overlays" / "edge.json").read_text())
+    assert {r["region"] for r in sidecar["cropped_regions"]} == {"B", "C"}
+
+
+def test_inside_regions_raise_no_crop_warning(flat_model, gpkg):
+    text = api.create_overlay("flat1", "inside", gpkg, "grade", categories={"A": "bars"})
+    assert "reach past the model's edge" not in text

@@ -401,6 +401,7 @@ def create_overlay(
     patterns: list[str] | None = None,
     layer: str | None = None,
     overwrite: bool = False,
+    name_column: str | None = None,
 ) -> str:
     """Build a snap-on touch overlay for a built model from a polygon file and one column."""
     from tactile_terrain import overlay
@@ -423,6 +424,7 @@ def create_overlay(
         patterns=patterns,
         layer=layer,
         overwrite=overwrite,
+        name_column=name_column,
     )
     return result.summary
 

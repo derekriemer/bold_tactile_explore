@@ -44,21 +44,29 @@ _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 class Regions:
     geometries: list[Any]  # shapely geometries, lon/lat
     values: list[Any]
+    names: list[str]  # how to refer to each region in messages
     source: str
     layer: str | None
 
 
-def read_regions(source: str | Path, column: str, layer: str | None = None) -> Regions:
+def read_regions(
+    source: str | Path, column: str, layer: str | None = None, name_column: str | None = None
+) -> Regions:
     """Regions and one column's values. Overlays only take lon/lat (see geodata.py)."""
     data = geodata.read_layer(source, layer)
     values = data.column_values(column)
+    named = data.column_values(name_column) if name_column else None
+    names = [
+        f"region {i + 1}" if named is None or named[i] is None else str(named[i])
+        for i in range(len(values))
+    ]
     if not data.is_lonlat:
         epsg = data.crs.to_epsg()
         raise ValueError(
             f"{data.source} is in {'EPSG:' + str(epsg) if epsg else data.crs.name}, not lon/lat "
             "(EPSG:4326). Run convert_geodata on it first, then use the converted file."
         )
-    return Regions(data.geometries, values, data.source, data.layer)
+    return Regions(data.geometries, values, names, data.source, data.layer)
 
 
 # --- classing -------------------------------------------------------------------------------
@@ -223,6 +231,8 @@ def _tie_floating(screen, ring, tie_half_width: float):
     return screen, tied
 
 
+CLIP_REPORT = 0.005  # a region is reported as cropped when more than this share is outside
+MAX_CLIPPED_SHOWN = 6
 SNAP_MM = 0.01  # geometry is snapped to this grid before meshing; far below any printable detail
 CLOSE_MM = 0.05  # gaps narrower than twice this are closed before meshing
 MIN_PIECE_MM2 = 0.05  # slivers smaller than this are boolean debris, not strands
@@ -302,6 +312,7 @@ def build_overlay(
     patterns: list[str] | None = None,
     layer: str | None = None,
     overwrite: bool = False,
+    name_column: str | None = None,
 ) -> OverlayResult:
     if spec.kind == "sampler":
         raise ValueError("A sampler plate cannot take an overlay")
@@ -321,7 +332,7 @@ def build_overlay(
     if not model_stl.exists():
         raise FileNotFoundError(f"Model '{spec.name}' has no STL yet. Build it first.")
 
-    regions = read_regions(source, column, layer)
+    regions = read_regions(source, column, layer, name_column)
     classes, notes = classify(
         regions.values, list(settings.patterns), categories, breaks, n_classes, patterns
     )
@@ -356,10 +367,18 @@ def build_overlay(
     screen = _strands(support_setting, reach).intersection(reach)
 
     legend: list[dict[str, Any]] = []
+    clipped: list[tuple[float, str, str]] = []  # share outside, region name, class label
+    area_all = area_out = 0.0
     total_area = footprint.area
     covered = 0.0
     for cls in classes:
         geoms = [_to_print_mm(regions.geometries[i], transform) for i in cls.indexes]
+        for i, g in zip(cls.indexes, geoms, strict=True):
+            area_all += g.area
+            outside = g.area - g.intersection(footprint).area
+            area_out += outside
+            if g.area > 0 and outside / g.area > CLIP_REPORT:
+                clipped.append((outside / g.area, regions.names[i], cls.label))
         region = shapely.unary_union(geoms).intersection(footprint)
         covered += region.area
         setting = None if cls.pattern == BARE else settings.patterns[cls.pattern]
@@ -403,6 +422,21 @@ def build_overlay(
             f"The regions cover only {100 - uncovered} percent of the model. "
             "Check that the file and the model are the same place."
         )
+    if clipped:
+        clipped.sort(reverse=True)
+        entirely = sum(1 for share, _, _ in clipped if share > 1 - CLIP_REPORT)
+        worst = "; ".join(
+            f"{name} (class {label}) {round(100 * share)} percent outside"
+            for share, name, label in clipped[:MAX_CLIPPED_SHOWN]
+        )
+        more = len(clipped) - MAX_CLIPPED_SHOWN
+        warnings.append(
+            f"{len(clipped)} regions reach past the model's edge and were cropped "
+            f"({entirely} entirely outside); {round(100 * area_out / area_all)} percent of all "
+            f"region area is outside. Most affected: {worst}"
+            + (f"; and {more} more." if more > 0 else ".")
+            + " Widen the model's area to include them, or accept the crop."
+        )
     if tied:
         warnings.append(f"{tied} strand pieces were joined to the rim so none print loose.")
     for name in {c.pattern for c in classes} - {BARE}:
@@ -439,6 +473,9 @@ def build_overlay(
         "outer_mm": [round(width, 1), round(depth, 1), round(float(height), 1)],
         "screen_height_mm": round(plane_z, 1),
         "warnings": warnings,
+        "cropped_regions": [
+            {"region": n, "class": c, "percent_outside": round(100 * s, 1)} for s, n, c in clipped
+        ],
     }
     (out_dir / f"{overlay_name}.json").write_text(json.dumps(sidecar, indent=2) + "\n", "utf-8")
 

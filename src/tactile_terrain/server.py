@@ -229,6 +229,7 @@ async def create_overlay(
     patterns: list[str] | None = None,
     layer: str | None = None,
     overwrite: bool = False,
+    name_column: str | None = None,
     ctx: Context | None = None,
 ) -> str:
     """Build a snap-on touch overlay for a built model: a window-screen frame whose strand
@@ -238,6 +239,8 @@ async def create_overlay(
     Give exactly one of: categories ({value: pattern}), breaks (numeric cut points) or
     n_classes (equal-count classes). Patterns come from the tactile profile (see
     list_capabilities) plus 'bare'; patterns optionally sets the pattern order for breaks.
+    name_column (for example a beat or tract id) names regions in the warnings. Regions that
+    reach past the model's edge are cropped and reported; tell the user which ones.
     Returns the legend in text: what each class feels like and what it means."""
     from tactile_terrain import api
 
@@ -254,6 +257,7 @@ async def create_overlay(
         patterns=patterns,
         layer=layer,
         overwrite=overwrite,
+        name_column=name_column,
     )
 
 
