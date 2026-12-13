@@ -48,5 +48,5 @@ bump_height_mm = 4.0
 corner_chamfer_mm = 6.0
 
 [overlay.patterns]
-bars = { kind = "bars", pitch_mm = 12.0, width_mm = 2.4 }
-grid = { kind = "grid", pitch_mm = 14.0, width_mm = 2.4 }
+bars = { kind = "bars", pitch_mm = 15.0, width_mm = 2.4 }
+grid = { kind = "grid", pitch_mm = 15.0, width_mm = 2.4 }

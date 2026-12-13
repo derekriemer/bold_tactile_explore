@@ -48,7 +48,7 @@ bump_height_mm = 4.0
 corner_chamfer_mm = 6.0
 
 [overlay.patterns]
-bars = { kind = "bars", pitch_mm = 6.0, width_mm = 1.2 }
+bars = { kind = "bars", pitch_mm = 10.0, width_mm = 1.2 }
 diagonal = { kind = "diagonal", pitch_mm = 6.0, width_mm = 1.2 }
-grid = { kind = "grid", pitch_mm = 7.0, width_mm = 1.2 }
-dense_grid = { kind = "grid", pitch_mm = 4.2, width_mm = 1.2 }
+grid = { kind = "grid", pitch_mm = 10.0, width_mm = 1.2 }
+dense_grid = { kind = "grid", pitch_mm = 5.0, width_mm = 1.2 }

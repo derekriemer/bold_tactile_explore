@@ -1,15 +1,18 @@
+import itertools
 import json
 import sqlite3
 import struct
 
+import numpy as np
 import pytest
 import shapely
 import trimesh
 from conftest import FIXTURE_BBOX
 from helpers import assert_printable
+from shapely.geometry import LineString, Polygon, box
 
 from tactile_terrain import api, overlay
-from tactile_terrain.tactile.profile import load_profile
+from tactile_terrain.tactile.profile import PatternSettings, load_profile
 
 WEST, SOUTH, EAST, NORTH = FIXTURE_BBOX
 
@@ -91,6 +94,96 @@ def test_every_preset_has_overlay_patterns_that_respect_its_own_limits():
         for pattern in profile.overlay.patterns.values():
             assert pattern.width_mm >= profile.min_line_width_mm - 1e-9
             assert pattern.pitch_mm - pattern.width_mm >= profile.min_parallel_spacing_mm - 1e-9
+
+
+def test_preset_patterns_share_one_lattice():
+    """Strands of every pattern land on the support grid, and denser patterns repeat sparser ones,
+    so strands in neighbouring regions meet end to end (Brian's Dec 12 prints showed jogs)."""
+    for name in ("fine", "standard", "coarse", "extra_coarse"):
+        settings = load_profile(name).overlay
+        pitches = sorted(
+            {p.pitch_mm for p in settings.patterns.values() if p.kind != "diagonal"}, reverse=True
+        )
+        for sparse, dense in itertools.pairwise(pitches):
+            assert sparse / dense == pytest.approx(round(sparse / dense)), name
+        assert settings.support_pitch_mm / pitches[0] == pytest.approx(
+            round(settings.support_pitch_mm / pitches[0])
+        ), name
+
+
+def test_pitch_off_the_support_lattice_is_refused():
+    from tactile_terrain.tactile.profile import OverlaySettings
+
+    data = load_profile("standard").overlay.model_dump()
+    data["patterns"]["grid"]["pitch_mm"] = 7.0
+    with pytest.raises(ValueError, match="does not divide the support pitch"):
+        OverlaySettings(**data)
+
+
+def test_neighbouring_patterns_meet_without_jogs():
+    settings = load_profile("standard").overlay
+    left, right = box(0, 0, 50, 60), box(50, 0, 100, 60)
+    bars = overlay._strands(settings.patterns["bars"], left).intersection(left)
+    grid = overlay._strands(settings.patterns["grid"], right).intersection(right)
+    screen = shapely.unary_union([bars, grid])
+    for y in np.arange(0, 60, settings.patterns["bars"].pitch_mm)[1:]:
+        across = screen.intersection(LineString([(40, y), (60, y)]))
+        assert across.length == pytest.approx(20), y  # one strand runs straight through
+
+
+def test_thin_necks_and_wedge_tips_are_removed():
+    """A strand clipped by a shallow-angled outline ends in a wedge, and two pieces meeting at a
+    point leave a neck. Neither may survive narrower than the profile's line width."""
+    profile = load_profile("standard")
+    w = profile.min_line_width_mm
+    wedge_region = Polygon([(0, 0), (40, 0), (40, 3)])  # cuts a strand at about 4 degrees
+    bars = PatternSettings(kind="bars", pitch_mm=10.0, width_mm=w)
+    strand = overlay._strands(bars, box(0, -5, 40, 5)).intersection(box(0, -5, 40, 5))
+    wedge = strand.intersection(wedge_region.buffer(w / 2))
+    neck = shapely.unary_union([box(50, 0, 55, 5), box(55, 4.8, 60, 10)])  # 0.2 mm joint
+    cleaned = overlay._drop_thin(shapely.unary_union([wedge, neck]), w)
+    r = w / 2 - 0.02
+    assert cleaned.difference(cleaned.buffer(-r).buffer(r)).area < 0.05
+    assert len(overlay._polygons(cleaned.intersection(box(49, -1, 61, 11)))) == 2  # neck cut
+    whole = overlay._strands(bars, box(0, -5, 40, 5)).intersection(box(0, -5, 40, 5))
+    assert overlay._drop_thin(whole, w).area == pytest.approx(whole.area, rel=0.02)
+
+
+def test_built_overlay_has_no_joint_narrower_than_a_strand(flat_model, tmp_path, monkeypatch):
+    """Many small irregular regions with mixed patterns, like city police beats."""
+    rng = np.random.default_rng(3)
+    xs = np.linspace(WEST, EAST, 7)
+    ys = np.linspace(SOUTH, NORTH, 7)
+    jitter = (EAST - WEST) / 40
+    rows = []
+    for i in range(6):
+        for j in range(6):
+            pts = [
+                (xs[i] + rng.uniform(0, jitter), ys[j] + rng.uniform(0, jitter)),
+                (xs[i + 1] - rng.uniform(0, jitter), ys[j] + rng.uniform(0, jitter)),
+                (xs[i + 1] - rng.uniform(0, jitter), ys[j + 1] - rng.uniform(0, jitter)),
+                (xs[i] + rng.uniform(0, jitter), ys[j + 1] - rng.uniform(0, jitter)),
+            ]
+            rows.append((Polygon(pts), int(rng.integers(0, 4))))
+    path = tmp_path / "beats.gpkg"
+    write_gpkg(path, rows, column="cls")
+    profile = load_profile("standard")
+    captured = {}
+    real = overlay._tie_floating
+
+    def spy(screen, ring, half):
+        screen, tied = real(screen, ring, half)
+        captured["whole"] = shapely.unary_union([screen, ring])
+        return screen, tied
+
+    monkeypatch.setattr(overlay, "_tie_floating", spy)
+    patterns = {"0": "bare", "1": "bars", "2": "grid", "3": "dense_grid"}
+    api.create_overlay("flat1", "beats", str(path), "cls", categories=patterns)
+    whole = captured["whole"]
+    r = profile.min_line_width_mm / 2 - 0.02
+    opened = whole.buffer(-r).buffer(r)
+    pieces = [p for p in overlay._polygons(opened) if p.area > 0.05]
+    assert len(pieces) == len(overlay._polygons(whole)) == 1
 
 
 def test_reads_gpkg_with_and_without_envelope(gpkg):

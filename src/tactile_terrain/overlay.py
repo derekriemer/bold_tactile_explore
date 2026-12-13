@@ -213,6 +213,19 @@ def _polygons(geometry) -> list[Polygon]:
     ]
 
 
+def _drop_thin(screen, width_mm: float):
+    """Remove every part of the screen narrower than `width_mm`.
+
+    Clipping strands to region outlines leaves wedge tips where an outline crosses a strand at a
+    shallow angle, and necks where two clipped pieces barely meet. Both print as joints far
+    thinner than a strand and snap off. An opening (shrink, then grow back by the same amount)
+    erases them and leaves whole strands as they were, apart from rounded ends. Pieces cut loose
+    by it are tied back to the rim afterwards at full strand width.
+    """
+    r = width_mm / 2 - SNAP_MM
+    return screen.buffer(-r).buffer(r)
+
+
 def _tie_floating(screen, ring, tie_half_width: float):
     """Join any strand piece that does not reach the rim, so nothing prints unattached."""
     tied = 0
@@ -393,6 +406,12 @@ def build_overlay(
                 "area_percent": round(100 * region.area / total_area, 1),
             }
         )
+    narrowest = min(
+        profile.min_line_width_mm,
+        settings.strand_width_mm,
+        *(settings.patterns[c.pattern].width_mm for c in classes if c.pattern != BARE),
+    )
+    screen = _drop_thin(screen, narrowest)
     screen, tied = _tie_floating(screen, ring, settings.strand_width_mm / 2)
 
     plane_z = float(max_z) + settings.gap_mm

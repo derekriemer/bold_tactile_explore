@@ -80,6 +80,23 @@ class OverlaySettings(BaseModel):
             raise ValueError("'bare' is built in; do not define it as a pattern")
         return self
 
+    @model_validator(mode="after")
+    def _patterns_on_support_lattice(self) -> OverlaySettings:
+        # Every strand is phased from the print origin. When a pattern's pitch divides the
+        # support pitch, its strands land on the support grid's lines, and neighbouring regions'
+        # strands meet end to end instead of jogging sideways at the boundary.
+        for name, p in self.patterns.items():
+            if p.kind == "diagonal":
+                continue
+            ratio = self.support_pitch_mm / p.pitch_mm
+            if abs(ratio - round(ratio)) > 1e-6:
+                raise ValueError(
+                    f"Overlay pattern '{name}' pitch {p.pitch_mm:g} mm does not divide the "
+                    f"support pitch {self.support_pitch_mm:g} mm, so its strands would not line "
+                    "up with the support grid or with neighbouring regions"
+                )
+        return self
+
 
 class TactileProfile(BaseModel):
     model_config = ConfigDict(extra="forbid")
