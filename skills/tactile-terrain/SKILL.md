@@ -73,6 +73,26 @@ diameter and the grid size, all from the user; ask for what is missing and never
 To change an existing printer send only the fields that change. `remove_printer` needs the
 user's yes first. After adding a printer, offer to point a model at it with `update_model`.
 
+## Data overlays
+
+A snap-on overlay marks classes of a polygon attribute (redlining grade, stops per beat, income)
+with strand patterns the user feels over the base map. A flat model with no features is a blank
+slab, so give the base something to feel first: major roads, rivers, or borders.
+
+1. `inspect_geodata` on each file. Read back the layers, the columns with their ranges or
+   values, and the extent. Compare the extent with the model's area before building anything.
+2. If the data reaches past the model, say so and offer to widen the area with `update_model`.
+   Anything outside the model is cropped. Do this first, not after the overlay warns.
+3. If the file is not lon/lat, run `convert_geodata`. Overlays accept only lon/lat (EPSG:4326).
+4. `create_overlay` with categories, breaks, or n_classes. Pass name_column when the file has
+   an id column, so warnings can name regions. Read the legend back, then the warnings.
+5. Callout: when the overlay reports cropped regions, tell the user which regions, how much of
+   each is outside, and what share of the data that is. Never say the overlay covers everything
+   after that warning. Offer to widen the area and rebuild.
+6. The tools classify one existing column. If the user wants a derived measure, such as stops
+   of one group relative to that group's share of the population, say that it cannot be
+   computed yet instead of picking a nearby column and calling it the same thing.
+
 ## Defaults and rules of thumb
 
 - Take printer, units and tactile profile from the user's config; don't invent sizes.
