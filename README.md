@@ -61,6 +61,10 @@ Any other MCP client can run the server directly:
 claude mcp add tactile-terrain -- uv run --directory C:/path/to/bold_tactile_explore tactile-terrain mcp
 ```
 
+## Dashed lines
+
+Raised lines are drawn dashed by default: a row of small level-topped blocks along each line's own path instead of a solid ridge. Rivers and creeks stay solid by default, so water reads apart from dashed trails and roads. The block sizes come from the tactile profile's `[dashes]` table. Set `"line_render": "solid"` in a spec's `style` for solid ridges everywhere. Set `line_render` on one feature to override both for that feature, for example `"dashed"` to draw a river dashed.
+
 ## Command line
 
 ```bash
