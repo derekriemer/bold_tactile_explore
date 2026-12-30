@@ -69,6 +69,16 @@ def list_capabilities(cfg: UserConfig) -> str:
         )
     blocks.append(profile_lines)
 
+    if active.overlay is not None:
+        overlay_lines = [
+            "Overlay patterns (create_overlay, least to most dense; 'bare' is also allowed)"
+        ]
+        for name, s in active.overlay.patterns.items():
+            overlay_lines.append(
+                f"  {name}: {s.kind}, strands {s.width_mm:g} mm wide every {s.pitch_mm:g} mm"
+            )
+        blocks.append(overlay_lines)
+
     printer_lines = ["Printers", f"  Default: {cfg.default_printer}."]
     for name, p in cfg.printers.items():
         bed = " by ".join(f"{v:g} mm" for v in p.bed_mm)
