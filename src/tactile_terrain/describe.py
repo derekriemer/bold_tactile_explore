@@ -27,6 +27,7 @@ from tactile_terrain.config import DescribeSettings, PrinterProfile
 from tactile_terrain.pipeline.stages import WATER_TYPES, Heightfield
 from tactile_terrain.providers.names import name_matches
 from tactile_terrain.spec import Spec
+from tactile_terrain.styles import draws_dashed
 from tactile_terrain.tactile.profile import TactileProfile
 
 COMPASS = [
@@ -635,11 +636,15 @@ def crossings(m: DescribeInput) -> list[str]:
     if not found:
         return [*lines, "- No line features cross or meet."]
     for x, y, a, b, verb, top, other in sorted(found, key=lambda f: (f[1], f[0])):
-        text = (
-            f"{_cap(_label(a))} {verb} {_label(b)} at x = {x:.0f} mm, y = {y:.0f} mm. "
-            f"{_cap(_label(top))} is on top ({top.style.height_mm:g} mm tall "
-            f"against {other.style.height_mm:g} mm)."
-        )
+        where = f"{_cap(_label(a))} {verb} {_label(b)} at x = {x:.0f} mm, y = {y:.0f} mm. "
+        if a.style.dash is not None and b.style.dash is not None:
+            text = where + "Both are dashed, so expect a gap or a single block there."
+        else:
+            shape = "blocks" if top.style.dash is not None else "line"
+            text = where + (
+                f"{_cap(_label(top))} is on top ({shape} {top.style.height_mm:g} mm tall "
+                f"against {other.style.height_mm:g} mm)."
+            )
         lines += _wrap(m, text, bullet=True)
     return lines
 
@@ -744,14 +749,29 @@ def legend(m: DescribeInput) -> list[str]:
             continue
         seen.append(key)
         entry = m.profile.lines[f.style]
-        lines += _wrap(
-            m,
-            f"{_cap(f.type)}: {PROFILE_WORDS[entry.profile]}, {entry.width_mm:g} mm wide "
-            f"and {entry.height_mm:g} mm tall (style {f.style}, from {f.provider}).",
-            bullet=True,
-        )
+        d = m.profile.dashes
+        if draws_dashed(f, m.spec.style.line_render, m.profile):
+            text = (
+                f"{_cap(f.type)}: dashed, a row of level-topped blocks {d.length_mm:g} mm long, "
+                f"{d.width_mm:g} mm wide and {d.height_mm:g} mm tall, {d.gap_mm:g} mm apart, "
+                f"turned to follow the line (style {f.style}, from {f.provider})."
+            )
+        else:
+            text = (
+                f"{_cap(f.type)}: {PROFILE_WORDS[entry.profile]}, {entry.width_mm:g} mm wide "
+                f"and {entry.height_mm:g} mm tall (style {f.style}, from {f.provider})."
+            )
+        lines += _wrap(m, text, bullet=True)
     if not seen:
         lines.append("- No line features are used.")
+    elif any(line.style.dash is not None for line in m.hf.lines):
+        lines += _wrap(
+            m,
+            "Dashed lines: the blocks are spaced evenly and centred on each line, every line "
+            "keeps at least one block, and where two dashed lines meet the block that would "
+            "touch the other line's block is left out.",
+            bullet=True,
+        )
     return lines
 
 

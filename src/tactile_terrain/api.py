@@ -713,9 +713,14 @@ def check_print(name: str) -> str:
     )
 
     t = hf.transform
+    kinds = {line.style.dash is not None for line in hf.lines}
+    drawn = {
+        frozenset({True}): "dashed lines of raised blocks",
+        frozenset({True, False}): "raised lines, some solid and some dashed as rows of blocks",
+    }.get(frozenset(kinds), "raised lines")
     what = (
         f"a tactile relief map. Terrain is raised from a flat base and rivers, roads and lifts "
-        f"are raised lines. 1 mm = {t.scale_m_per_mm:g} m horizontally, with vertical "
+        f"are {drawn}. 1 mm = {t.scale_m_per_mm:g} m horizontally, with vertical "
         f"exaggeration {t.z_exaggeration:g} times."
     )
     notes = printpack.print_notes(name, what, report, printer)

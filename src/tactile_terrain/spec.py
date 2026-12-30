@@ -62,16 +62,26 @@ class Elevation(_Strict):
     resolution_m: Number
 
 
+# How raised lines are drawn: a solid ridge, or a row of blocks along the line.
+LineRender = Literal["solid", "dashed"]
+DEFAULT_LINE_RENDER: LineRender = "dashed"
+# Feature types drawn solid unless the feature itself sets line_render: a continuous river
+# reads apart from dashed trails and roads.
+SOLID_BY_DEFAULT = frozenset({"river", "creek"})
+
+
 class Feature(_Strict):
     type: str
     provider: str
     style: str
     filter: dict[str, Any] = {}
+    line_render: LineRender | None = None  # None follows style.line_render
 
 
 class Style(_Strict):
     tactile_profile: str = "standard"
     overrides: dict[str, Any] = {}
+    line_render: LineRender = DEFAULT_LINE_RENDER
 
 
 class SamplerInfo(_Strict):
@@ -112,6 +122,12 @@ class Spec(_Strict):
             data.pop("kind", None)
         if data.get("sampler") is None:
             data.pop("sampler", None)
+        style = data.get("style")
+        if isinstance(style, dict) and style.get("line_render") == DEFAULT_LINE_RENDER:
+            style.pop("line_render")  # files written before the option existed stay identical
+        for feature in data.get("features") or []:
+            if isinstance(feature, dict) and feature.get("line_render") is None:
+                feature.pop("line_render", None)
         return data
 
     @field_validator("name")
