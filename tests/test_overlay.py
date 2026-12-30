@@ -412,3 +412,42 @@ def test_geofile_refuses_projected_files_and_missing_path(models_dir, tmp_path):
     write_gpkg(path, _projected(_halves()), srs_id=26943)
     with pytest.raises(ValueError, match="convert_geodata"):
         GeoFile().fetch(FIXTURE_BBOX, "boundary", {"path": str(path)})
+
+
+def test_overlay_clears_the_blocks_of_a_dashed_model(models_dir, gpkg, tmp_path):
+    """The screen height must come from the block tops, not the ground they stand on."""
+    outlines = tmp_path / "outlines.gpkg"
+    inner = box(*(np.array(FIXTURE_BBOX) + np.array([0.008, 0.006, -0.008, -0.006])))
+    write_gpkg(outlines, [(inner, "A")])
+    api.create_model(
+        "dashed1",
+        area=list(FIXTURE_BBOX),
+        print={"scale_m_per_mm": 40, "base_mm": 3.0},
+        mode="flat",
+        features=[
+            {
+                "type": "boundary",
+                "provider": "geofile",
+                "style": "flat_top",
+                "filter": {"path": str(outlines)},
+                "line_render": "dashed",
+            }
+        ],
+    )
+    profile = load_profile("standard")
+    folder = models_dir / "dashed1"
+    model = trimesh.load(folder / "dashed1.stl", force="mesh")
+    ground = 3.0
+    assert model.bounds[1][2] == pytest.approx(ground + profile.dashes.height_mm, abs=0.01)
+    # Cut half way up the blocks: many separate pieces, so the outline really is dashed.
+    cut = model.section([0, 0, 1], [0, 0, ground + profile.dashes.height_mm / 2])
+    assert len(cut.discrete) > 10
+
+    api.create_overlay("dashed1", "grades", str(gpkg), "grade", categories={"A": "grid"})
+    frame = trimesh.load(folder / "overlays" / "grades.stl", force="mesh")
+    assert_printable(frame)
+    # The lowest part of the frame over the map, inside the rim and its bumps, is the screen.
+    (x0, y0, _), (x1, y1, top) = model.bounds
+    middle = trimesh.creation.box(bounds=[[x0 + 2, y0 + 2, -1], [x1 - 2, y1 - 2, 100]])
+    screen = trimesh.boolean.intersection([frame, middle], engine="manifold")
+    assert screen.bounds[0][2] == pytest.approx(top + profile.overlay.gap_mm, abs=0.01)
